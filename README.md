@@ -1,93 +1,87 @@
-# WhatsApp Chatbot MVP
+# WhatsApp Bot MVP
 
-Backend minimo en Node.js + Express para recibir mensajes de WhatsApp Cloud API y responder solo con texto.
+Backend mínimo en Node.js + Express para una demo simple con Twilio WhatsApp Sandbox.
 
-## Requisitos
+## Stack
 
-- Node.js 18 o superior
-- Cuenta de Meta for Developers
-- Numero de prueba de WhatsApp Cloud API
-- ngrok instalado
+- Node.js
+- Express
+- Twilio WhatsApp Sandbox
+- Render
 
-## 1. Instalar dependencias
+## Endpoints
+
+- `GET /health`
+- `POST /twilio/whatsapp`
+
+## Ejecutar local
 
 ```bash
 npm install
+npm run dev
 ```
 
-## 2. Crear archivo `.env`
-
-Creá tu archivo local a partir del ejemplo:
-
-```bash
-cp .env.example .env
-```
-
-Si usás PowerShell:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Completá estas variables:
-
-```env
-PORT=3000
-VERIFY_TOKEN=boti_ccd_test
-WHATSAPP_TOKEN=
-PHONE_NUMBER_ID=
-GRAPH_API_VERSION=v25.0
-```
-
-## 3. Iniciar el servidor
+También podés iniciar con:
 
 ```bash
 node server.js
 ```
 
-Endpoints disponibles:
-
-- `GET /health` responde `ok`
-- `GET /webhook` verifica el webhook de Meta
-- `POST /webhook` recibe mensajes entrantes
-
-## 4. Exponer el servidor con ngrok
-
-Con el servidor corriendo en el puerto 3000:
+## Probar con ngrok
 
 ```bash
 ngrok http 3000
 ```
 
-ngrok te va a dar una URL publica similar a esta:
+Webhook para Twilio Sandbox:
 
 ```text
-https://abc123.ngrok-free.app
+https://tu-subdominio.ngrok-free.app/twilio/whatsapp
 ```
 
-La URL del webhook a configurar en Meta sera:
+## Deploy mínimo en Render
+
+1. Subí el repositorio a GitHub.
+2. En Render, creá un `Web Service`.
+3. Conectá este repositorio.
+4. Configurá:
 
 ```text
-https://abc123.ngrok-free.app/webhook
+Environment: Node
+Build Command: npm install
+Start Command: npm start
 ```
 
-## 5. Configurar webhook en Meta
+5. Render asigna `PORT` automáticamente.
+6. Verificá el deploy en:
 
-En el panel de Meta for Developers:
+```text
+https://tu-app.onrender.com/health
+```
 
-1. Entrá a tu app.
-2. Abrí WhatsApp > Configuration.
-3. En Webhook, configurá la callback URL con tu URL de ngrok + `/webhook`.
-4. Usá el mismo valor de `VERIFY_TOKEN` que pusiste en tu `.env`.
-5. Suscribí el campo `messages`.
+## Configurar Twilio Sandbox
 
-## Flujo actual del bot
+1. Abrí WhatsApp Sandbox en Twilio.
+2. En `When a message comes in`, configurá:
 
-- Si el usuario manda `hola`, `menu`, `menú`, `inicio` o un texto no reconocido, vuelve al menu principal.
-- Si manda `1`, `2`, `3`, `4` o `5`, recibe la respuesta correspondiente.
-- Si manda `0`, vuelve al menu principal.
-- Se ignoran eventos que no sean mensajes de texto.
+```text
+https://tu-app.onrender.com/twilio/whatsapp
+```
+
+3. Método HTTP: `POST`.
+4. Guardá los cambios.
+5. Uní tu número al sandbox y probá mensajes.
+
+## Variables de entorno
+
+Para este MVP solo se usa:
+
+```env
+PORT=3000
+```
+
+En Render no hace falta definir `PORT` manualmente.
 
 ## Nota
 
-Pediste agregar scripts en `package.json`, pero tambien limitar los cambios a `server.js`, `.env.example`, `.gitignore` y `README.md`. Para respetar esa restriccion no modifiqué `package.json`, así que por ahora el arranque es con `node server.js`.
+La opción `5` activa un modo humano simple en memoria. Mientras el usuario esté derivado, el bot no vuelve al menú automático salvo que responda `0`.

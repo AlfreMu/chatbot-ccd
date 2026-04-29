@@ -1,17 +1,16 @@
 require("dotenv").config();
 
 const express = require("express");
-const axios = require("axios");
 
 const app = express();
 
 const PORT = process.env.PORT || 3000;
-const VERIFY_TOKEN = process.env.VERIFY_TOKEN || "boti_ccd_test";
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const GRAPH_API_VERSION = process.env.GRAPH_API_VERSION || "v25.0";
+const HOST = "0.0.0.0";
 
 app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
+
+const humanModeUsers = new Map();
 
 const MAIN_MENU_MESSAGE = `¡Buen día! Soy Boti de la Caja Complementaria Docente. ¿En qué puedo ayudarle?
 
@@ -43,15 +42,24 @@ Respondé 0 para volver al menú principal.`,
   "4": `La atención es de lunes a viernes de 9:00 a 15:30 hs. Para más información, puede comunicarse al 4348-2100 o consultar los canales oficiales de la Caja Complementaria Docente.
 
 Respondé 0 para volver al menú principal.`,
-  "5": `Para derivar su consulta a un representante, por favor escriba en un solo mensaje:
+  "5": `Su consulta fue derivada a un representante.
+
+Por favor envíe en un solo mensaje:
 
 Nombre y apellido:
 N° de legajo, si lo tiene:
 Motivo de la consulta:
 Teléfono o email de contacto:
 
-No envíe claves, contraseñas, datos bancarios ni información sensible.`,
+Un representante continuará la atención. Si desea volver al menú automático, responda 0.`,
 };
+
+const HUMAN_MODE_REMINDER =
+  "Su consulta ya fue derivada. Un representante continuará la atención. Si desea volver al menú automático, responda 0.";
+
+function getTimestamp() {
+  return new Date().toISOString();
+}
 
 function normalizeText(text) {
   return String(text || "")
@@ -65,135 +73,121 @@ function getBotReply(text) {
   const normalized = normalizeText(text);
 
   if (["hola", "menu", "menú", "inicio"].includes(normalized)) {
-    return MAIN_MENU_MESSAGE;
+    return {
+      body: MAIN_MENU_MESSAGE,
+      type: "menu",
+    };
   }
 
-  return RESPONSES[normalized] || MAIN_MENU_MESSAGE;
-}
-
-function isSampleWebhookPhoneNumber(phoneNumber) {
-  if (!phoneNumber) {
-    return false;
-  }
-
-  const sampleNumbers = new Set([
-    "16315551181",
-  ]);
-
-  return sampleNumbers.has(String(phoneNumber));
-}
-
-function logWhatsAppSendError(error) {
-  const status = error.response?.status || null;
-  const message =
-    error.response?.data?.error?.message || error.message || "Unknown error";
-  const errorData = error.response?.data?.error?.error_data || null;
-  const fbtraceId = error.response?.data?.error?.fbtrace_id || null;
-
-  console.error("Error enviando respuesta");
-  console.error("status:", status);
-  console.error("message:", message);
-
-  if (errorData) {
-    console.error("error_data:", errorData);
-  }
-
-  if (fbtraceId) {
-    console.error("fbtrace_id:", fbtraceId);
-  }
-}
-
-async function sendWhatsAppTextMessage(to, body) {
-  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
-    throw new Error("Faltan WHATSAPP_TOKEN o PHONE_NUMBER_ID en las variables de entorno.");
-  }
-
-  const url = `https://graph.facebook.com/${GRAPH_API_VERSION}/${PHONE_NUMBER_ID}/messages`;
-
-  await axios.post(
-    url,
-    {
-      messaging_product: "whatsapp",
-      to,
-      type: "text",
-      text: { body },
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${WHATSAPP_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-    }
-  );
-}
-
-function extractTextMessage(body) {
-  const message =
-    body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-
-  if (!message || message.type !== "text") {
-    return null;
+  if (normalized === "5") {
+    return {
+      body: RESPONSES["5"],
+      type: "human-handoff",
+    };
   }
 
   return {
-    from: message.from,
-    text: message.text?.body || "",
+    body: RESPONSES[normalized] || MAIN_MENU_MESSAGE,
+    type: RESPONSES[normalized] ? `option-${normalized}` : "menu-fallback",
   };
 }
 
-async function handleIncomingTextMessage(incomingMessage) {
-  console.log(`Mensaje recibido de: ${incomingMessage.from}`);
-  console.log(`Texto recibido: ${incomingMessage.text}`);
+function escapeXml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
 
-  if (isSampleWebhookPhoneNumber(incomingMessage.from)) {
-    console.log("Evento de prueba recibido. No se enviará respuesta.");
-    return;
+function buildTwimlMessage(text) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Message>${escapeXml(text)}</Message>
+</Response>`;
+}
+
+function buildEmptyTwiml() {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Response></Response>`;
+}
+
+function extractTwilioMessage(body) {
+  return {
+    from: body?.From || "",
+    text: body?.Body || "",
+  };
+}
+
+function logTwilioMessage(incomingMessage, mode) {
+  console.log(`[${getTimestamp()}] Mensaje Twilio recibido`);
+  console.log(`[${getTimestamp()}] From: ${incomingMessage.from}`);
+  console.log(`[${getTimestamp()}] Body: ${incomingMessage.text}`);
+  console.log(`[${getTimestamp()}] Modo: ${mode}`);
+}
+
+function logTwilioResponse(from, responseType) {
+  console.log(`[${getTimestamp()}] From: ${from}`);
+  console.log(`[${getTimestamp()}] Tipo de respuesta: ${responseType}`);
+}
+
+function handleTwilioIncomingMessage(incomingMessage) {
+  const normalized = normalizeText(incomingMessage.text);
+  const isHumanMode = humanModeUsers.has(incomingMessage.from);
+
+  logTwilioMessage(incomingMessage, isHumanMode ? "humano" : "bot");
+
+  if (isHumanMode) {
+    if (normalized === "0") {
+      humanModeUsers.delete(incomingMessage.from);
+      logTwilioResponse(incomingMessage.from, "menu-exit-human-mode");
+
+      return buildTwimlMessage(MAIN_MENU_MESSAGE);
+    }
+
+    const humanState = humanModeUsers.get(incomingMessage.from);
+
+    if (!humanState.notified) {
+      humanState.notified = true;
+      humanModeUsers.set(incomingMessage.from, humanState);
+      logTwilioResponse(incomingMessage.from, "human-reminder");
+
+      return buildTwimlMessage(HUMAN_MODE_REMINDER);
+    }
+
+    logTwilioResponse(incomingMessage.from, "human-noop");
+    return buildEmptyTwiml();
   }
 
-  const replyText = getBotReply(incomingMessage.text);
+  const reply = getBotReply(incomingMessage.text);
 
-  try {
-    await sendWhatsAppTextMessage(incomingMessage.from, replyText);
-    console.log("Respuesta enviada correctamente");
-  } catch (error) {
-    logWhatsAppSendError(error);
+  if (reply.type === "human-handoff") {
+    humanModeUsers.set(incomingMessage.from, { notified: false });
   }
+
+  logTwilioResponse(incomingMessage.from, reply.type);
+
+  return buildTwimlMessage(reply.body);
 }
 
 app.get("/health", (_req, res) => {
   res.status(200).send("ok");
 });
 
-app.get("/webhook", (req, res) => {
-  const mode = req.query["hub.mode"];
-  const token = req.query["hub.verify_token"];
-  const challenge = req.query["hub.challenge"];
-
-  if (mode === "subscribe" && token === VERIFY_TOKEN) {
-    return res.status(200).send(challenge);
-  }
-
-  return res.sendStatus(403);
-});
-
-app.post("/webhook", async (req, res) => {
-  console.log("Webhook recibido");
-
+app.post("/twilio/whatsapp", (req, res) => {
   try {
-    const incomingMessage = extractTextMessage(req.body);
+    const incomingMessage = extractTwilioMessage(req.body);
+    const twimlResponse = handleTwilioIncomingMessage(incomingMessage);
 
-    res.sendStatus(200);
-
-    if (!incomingMessage) {
-      return;
-    }
-
-    await handleIncomingTextMessage(incomingMessage);
+    return res.status(200).type("text/xml").send(twimlResponse);
   } catch (error) {
-    console.error("Error procesando webhook:", error.message);
+    console.error(`[${getTimestamp()}] Error procesando mensaje Twilio: ${error.message}`);
+
+    return res.status(200).type("text/xml").send(buildTwimlMessage(MAIN_MENU_MESSAGE));
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`[${getTimestamp()}] Server listening on http://${HOST}:${PORT}`);
 });
